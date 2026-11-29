@@ -19,6 +19,7 @@ create table if not exists public.rooms (
   end_hour smallint not null check (end_hour between 1 and 24),
   duration_minutes smallint not null check (duration_minutes in (60, 120, 180, 240)),
   min_attendees smallint not null default 2 check (min_attendees >= 1),
+  max_attendees smallint check (max_attendees is null or max_attendees >= 1),
   status text not null default 'open' check (status in ('open', 'closed')),
   confirmed_date date,
   confirmed_start_hour smallint check (confirmed_start_hour between 0 and 23),
@@ -34,6 +35,9 @@ create table if not exists public.rooms (
     or (confirmed_date is not null and confirmed_start_hour is not null and confirmed_at is not null)
   )
 );
+
+alter table public.rooms
+  add column if not exists max_attendees smallint check (max_attendees is null or max_attendees >= 1);
 
 create table if not exists public.room_members (
   room_id uuid not null references public.rooms (id) on delete cascade,
@@ -205,18 +209,27 @@ set search_path = ''
 as $$
 declare
   caller_id uuid := (select auth.uid());
-  target_room uuid;
+  room_row public.rooms%rowtype;
   name_for_room text;
+  member_count integer;
 begin
   if caller_id is null then raise exception 'Sign in is required.'; end if;
-  select r.id into target_room from public.rooms r
-  where r.invite_code = upper(trim(p_invite_code)) and r.status = 'open';
-  if target_room is null then raise exception 'Invite code was not found or the room is closed.'; end if;
+  select r.* into room_row from public.rooms r
+  where r.invite_code = upper(trim(p_invite_code)) and r.status = 'open'
+  for update;
+  if room_row.id is null then raise exception 'Invite code was not found or the room is closed.'; end if;
+  if exists (select 1 from public.room_members m where m.room_id = room_row.id and m.user_id = caller_id) then
+    return room_row.id;
+  end if;
+  select count(*) into member_count from public.room_members m where m.room_id = room_row.id;
+  if room_row.max_attendees is not null and member_count >= room_row.max_attendees then
+    raise exception 'This room has reached its maximum number of attendees.';
+  end if;
   select display_name into name_for_room from public.profiles where id = caller_id;
   insert into public.room_members (room_id, user_id, display_name)
-  values (target_room, caller_id, name_for_room)
+  values (room_row.id, caller_id, name_for_room)
   on conflict (room_id, user_id) do nothing;
-  return target_room;
+  return room_row.id;
 end;
 $$;
 
@@ -258,6 +271,7 @@ begin
           'duration', r.duration_minutes,
           'slotSizeMinutes', 60,
           'minPeople', r.min_attendees,
+          'maxPeople', r.max_attendees,
           'owner', owner_member.display_name,
           'ownerId', r.owner_id::text,
           'inviteCode', r.invite_code,
@@ -373,9 +387,12 @@ declare
 begin
   if not public.is_room_owner(p_room_id) then raise exception 'Only the room owner can change minimum attendees.'; end if;
   if p_min_attendees is null or p_min_attendees < 1 then raise exception 'Minimum attendees must be at least one.'; end if;
-  select * into room_row from public.rooms where id = p_room_id;
+  select * into room_row from public.rooms where id = p_room_id for update;
   if not found then raise exception 'Room was not found.'; end if;
   if room_row.status <> 'open' then raise exception 'This room is closed.'; end if;
+  if room_row.max_attendees is not null and p_min_attendees > room_row.max_attendees then
+    raise exception 'Minimum attendees cannot exceed the room maximum.';
+  end if;
 
   clears_confirmation := room_row.confirmed_date is not null
     and cardinality(room_row.confirmed_attendee_names) < p_min_attendees;
@@ -387,6 +404,32 @@ begin
     confirmed_at = case when clears_confirmation then null else confirmed_at end
   where id = p_room_id;
   return clears_confirmation;
+end;
+$$;
+
+create or replace function public.set_room_max_attendees(p_room_id uuid, p_max_attendees smallint)
+returns void
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  room_row public.rooms%rowtype;
+  member_count integer;
+begin
+  if not public.is_room_owner(p_room_id) then raise exception 'Only the room owner can change maximum attendees.'; end if;
+  select * into room_row from public.rooms where id = p_room_id for update;
+  if not found then raise exception 'Room was not found.'; end if;
+  if room_row.status <> 'open' then raise exception 'This room is closed.'; end if;
+  if p_max_attendees is not null and p_max_attendees < 1 then raise exception 'Maximum attendees must be at least one.'; end if;
+  if p_max_attendees is not null and p_max_attendees < room_row.min_attendees then
+    raise exception 'Maximum attendees cannot be below the minimum attendees.';
+  end if;
+  select count(*) into member_count from public.room_members where room_id = p_room_id;
+  if p_max_attendees is not null and p_max_attendees < member_count then
+    raise exception 'Maximum attendees cannot be below the current number of room members.';
+  end if;
+  update public.rooms set max_attendees = p_max_attendees where id = p_room_id;
 end;
 $$;
 
@@ -487,6 +530,7 @@ revoke execute on function public.set_room_availability(uuid, jsonb) from public
 revoke execute on function public.set_room_required(uuid, uuid, boolean) from public, anon;
 revoke execute on function public.rename_room(uuid, text) from public, anon;
 revoke execute on function public.set_room_min_attendees(uuid, smallint) from public, anon;
+revoke execute on function public.set_room_max_attendees(uuid, smallint) from public, anon;
 revoke execute on function public.leave_room(uuid) from public, anon;
 revoke execute on function public.close_room(uuid) from public, anon;
 revoke execute on function public.confirm_room(uuid, date, smallint) from public, anon;
@@ -500,6 +544,7 @@ grant execute on function public.set_room_availability(uuid, jsonb) to authentic
 grant execute on function public.set_room_required(uuid, uuid, boolean) to authenticated;
 grant execute on function public.rename_room(uuid, text) to authenticated;
 grant execute on function public.set_room_min_attendees(uuid, smallint) to authenticated;
+grant execute on function public.set_room_max_attendees(uuid, smallint) to authenticated;
 grant execute on function public.leave_room(uuid) to authenticated;
 grant execute on function public.close_room(uuid) to authenticated;
 grant execute on function public.confirm_room(uuid, date, smallint) to authenticated;
