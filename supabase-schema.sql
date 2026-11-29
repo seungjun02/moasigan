@@ -361,6 +361,35 @@ begin
 end;
 $$;
 
+create or replace function public.set_room_min_attendees(p_room_id uuid, p_min_attendees smallint)
+returns boolean
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  room_row public.rooms%rowtype;
+  clears_confirmation boolean;
+begin
+  if not public.is_room_owner(p_room_id) then raise exception 'Only the room owner can change minimum attendees.'; end if;
+  if p_min_attendees is null or p_min_attendees < 1 then raise exception 'Minimum attendees must be at least one.'; end if;
+  select * into room_row from public.rooms where id = p_room_id;
+  if not found then raise exception 'Room was not found.'; end if;
+  if room_row.status <> 'open' then raise exception 'This room is closed.'; end if;
+
+  clears_confirmation := room_row.confirmed_date is not null
+    and cardinality(room_row.confirmed_attendee_names) < p_min_attendees;
+  update public.rooms set
+    min_attendees = p_min_attendees,
+    confirmed_date = case when clears_confirmation then null else confirmed_date end,
+    confirmed_start_hour = case when clears_confirmation then null else confirmed_start_hour end,
+    confirmed_attendee_names = case when clears_confirmation then '{}'::text[] else confirmed_attendee_names end,
+    confirmed_at = case when clears_confirmation then null else confirmed_at end
+  where id = p_room_id;
+  return clears_confirmation;
+end;
+$$;
+
 create or replace function public.leave_room(p_room_id uuid)
 returns void
 language plpgsql
@@ -457,6 +486,7 @@ revoke execute on function public.my_rooms_state() from public, anon;
 revoke execute on function public.set_room_availability(uuid, jsonb) from public, anon;
 revoke execute on function public.set_room_required(uuid, uuid, boolean) from public, anon;
 revoke execute on function public.rename_room(uuid, text) from public, anon;
+revoke execute on function public.set_room_min_attendees(uuid, smallint) from public, anon;
 revoke execute on function public.leave_room(uuid) from public, anon;
 revoke execute on function public.close_room(uuid) from public, anon;
 revoke execute on function public.confirm_room(uuid, date, smallint) from public, anon;
@@ -469,6 +499,7 @@ grant execute on function public.my_rooms_state() to authenticated;
 grant execute on function public.set_room_availability(uuid, jsonb) to authenticated;
 grant execute on function public.set_room_required(uuid, uuid, boolean) to authenticated;
 grant execute on function public.rename_room(uuid, text) to authenticated;
+grant execute on function public.set_room_min_attendees(uuid, smallint) to authenticated;
 grant execute on function public.leave_room(uuid) to authenticated;
 grant execute on function public.close_room(uuid) to authenticated;
 grant execute on function public.confirm_room(uuid, date, smallint) to authenticated;

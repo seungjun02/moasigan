@@ -40,6 +40,8 @@ Windows에서 `python` 명령을 사용할 수 없으면 `py -m http.server 3000
 
 방 생성·초대 참여·응답 저장·방 이름 변경·참여 취소·시간 확정은 Supabase에 저장됩니다. 게스트 로그인은 Supabase 익명 사용자를 만들며 세션은 현재 브라우저에 유지됩니다. 익명 사용자는 로그아웃·브라우저 데이터 삭제·다른 기기 사용 시 본인 계정으로 복귀할 수 없으므로, 중요한 방을 만들 때는 이메일 계정을 사용하세요. Supabase 익명 사용자는 `authenticated` 역할로 요청되므로 같은 RLS 접근 정책이 적용됩니다. 참여자가 나가면 확정 시간도 함께 취소되어 다시 확인할 수 있습니다. 방장만 방 설정과 확정 일정을 변경하고, 멤버만 방 응답을 읽도록 RLS 정책을 포함했습니다.
 
+방을 만든 뒤에도 방장은 조율방 설정에서 최소 참석 인원을 변경할 수 있습니다. 새 기준이 기존 확정 일정의 참석 인원보다 높으면 해당 확정은 자동으로 취소됩니다.
+
 ## GitHub Pages 배포
 
 `main` 브랜치에 푸시하면 `.github/workflows/deploy-pages.yml`이 앱을 GitHub Pages에 배포합니다. 첫 배포가 성공한 뒤 Supabase **Authentication → URL Configuration**에서 Site URL과 Redirect URLs를 배포 주소로 설정하세요. Supabase URL과 publishable key는 브라우저용 공개 값이며, secret/service-role 키는 저장소에 넣지 마세요.
